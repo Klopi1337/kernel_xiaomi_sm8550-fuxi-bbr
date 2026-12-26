@@ -75,11 +75,31 @@ jobs:
       - name: Configure & build vmlinux + tcp_bbr.ko
         run: |
           cd "$KDIR"
+
+          # Если KernelSU отсутствует (битый симлинк или не скачанный сабмодуль)
+          if [ -f .gitmodules ]; then
+            GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive || true
+          fi
+          if [ ! -f drivers/kernelsu/Kconfig ]; then
+            echo "drivers/kernelsu/Kconfig отсутствует — создаём пустую заглушку"
+            if [ -L drivers/kernelsu ]; then
+              echo "Найден симлинк drivers/kernelsu -> $(readlink drivers/kernelsu)"
+              rm -f drivers/kernelsu
+            fi
+            mkdir -p drivers/kernelsu
+            touch drivers/kernelsu/Kconfig drivers/kernelsu/Makefile
+          fi
+
           sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 223/' Makefile
           mkdir -p out
           cp "$GITHUB_WORKSPACE/running.config" out/.config
 
+          # Отключаем KernelSU/SUSFS для сборки одного модуля tcp_bbr.ko
+          sed -i '/^CONFIG_KSU/d' out/.config
+
           scripts/config --file out/.config \
+            --disable KSU \
+            --disable KSU_SUSFS \
             --set-str LOCALVERSION "${{ inputs.localversion }}" \
             --disable LOCALVERSION_AUTO \
             --disable MODULE_SIG_ALL \
