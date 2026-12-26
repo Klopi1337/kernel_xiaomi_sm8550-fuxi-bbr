@@ -23,7 +23,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
@@ -35,13 +35,15 @@ jobs:
             exit 1
           fi
 
-      - name: Free disk space & add swap (for LTO)
+      - name: Free disk space & add swap (for LTO + DWARF4/BTF)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo fallocate -l 10G /swapfile_lto
+          sudo fallocate -l 12G /swapfile_lto
           sudo chmod 600 /swapfile_lto
           sudo mkswap /swapfile_lto
           sudo swapon /swapfile_lto
+          df -h
+          free -h
 
       - name: Install build dependencies
         run: |
@@ -50,6 +52,7 @@ jobs:
             bc bison build-essential cpio curl dwarves flex git kmod \
             libelf-dev libssl-dev python3 xz-utils zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          pahole --version
 
       - name: Download Android Clang r596125 (22.0.2)
         run: |
@@ -91,6 +94,9 @@ jobs:
           fi
 
           sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 223/' Makefile
+          # Убираем "+" в vermagic после правки Makefile и создания заглушек
+          touch .scmversion
+
           mkdir -p out
           cp "$GITHUB_WORKSPACE/running.config" out/.config
 
@@ -101,8 +107,10 @@ jobs:
             --disable KSU_SUSFS \
             --disable LTO_CLANG_FULL \
             --enable LTO_CLANG_THIN \
-            --disable DEBUG_INFO \
-            --disable DEBUG_INFO_BTF \
+            --enable DEBUG_INFO \
+            --enable DEBUG_INFO_DWARF4 \
+            --enable DEBUG_INFO_BTF \
+            --enable DEBUG_INFO_BTF_MODULES \
             --set-str LOCALVERSION "${{ inputs.localversion }}" \
             --disable LOCALVERSION_AUTO \
             --disable MODULE_SIG_ALL \
@@ -124,9 +132,14 @@ jobs:
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
 
           make $MAKE_ARGS olddefconfig
+          echo "=== Проверка критичных опций после olddefconfig ==="
+          grep -E "CONFIG_(DEBUG_INFO|DEBUG_INFO_DWARF4|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|LTO_CLANG|CFI_CLANG|MODVERSIONS|LOCALVERSION)" out/.config
+
           make -j$(nproc) $MAKE_ARGS vmlinux modules
 
+          echo "=== Проверка vermagic и CRC ==="
           modinfo out/net/ipv4/tcp_bbr.ko
+          grep -wE "module_layout|tcp_register_congestion_control|tcp_unregister_congestion_control|minmax_running_max" out/Module.symvers || true
 
           mkdir -p "$GITHUB_WORKSPACE/artifacts_out"
           cp out/net/ipv4/tcp_bbr.ko out/Module.symvers "$GITHUB_WORKSPACE/artifacts_out/"
